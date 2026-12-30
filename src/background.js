@@ -2,7 +2,7 @@ import { loadConfig } from "./config.js";
 import RSSParser from "rss-parser";
 import he from "he";
 
-const BOOKMARK_BAR_ID = "1";
+const DEFAULT_BOOKMARK_BAR_ID = "1";
 
 /**
  * Storage change
@@ -10,6 +10,16 @@ const BOOKMARK_BAR_ID = "1";
  * @property {import("./config.js").FeedConfig} [newValue]
  * @property {import("./config.js").FeedConfig} [oldValue]
  */
+
+/**
+ * Finds the bookmarks bar folder ID
+ * @returns {Promise<string>}
+ */
+async function getBookmarksBarId() {
+  const [root] = await chrome.bookmarks.getTree();
+  const bar = root.children?.find((node) => node.folderType === "bookmarks-bar");
+  return bar?.id ?? DEFAULT_BOOKMARK_BAR_ID;
+}
 
 /**
  * Initializes
@@ -51,7 +61,11 @@ async function deleteRemovedFeedFolders(config) {
     const folderKey = feed.uuid + FOLDER_KEY_SUFFIX;
     const folderId = (await chrome.storage.sync.get())[folderKey];
     console.log("removing folder", folderId);
-    await chrome.bookmarks.removeTree(folderId);
+    try {
+      await chrome.bookmarks.removeTree(folderId);
+    } catch (e) {
+      console.error(`Failed to remove folder for "${feed.name}":`, e);
+    }
   }
 }
 
@@ -93,7 +107,7 @@ async function findOrCreateFolder(feed) {
   // folder was not found, create folder
   const folder = await chrome.bookmarks.create({
     title: feed.name,
-    parentId: BOOKMARK_BAR_ID,
+    parentId: await getBookmarksBarId(),
   });
   console.log(`setting folder for ${feed.uuid} to`, folder.id, "via", { [folderKey]: folder.id });
   await chrome.storage.sync.set({ [folderKey]: folder.id });
@@ -116,7 +130,7 @@ async function updateFeedBookmarks(feed) {
   try {
     rss = await parser.parseURL(feed.rssURL);
   } catch (e) {
-    return console.error(feed.name, e);
+    return console.error(`Failed to fetch "${feed.name}" (${feed.rssURL}):`, e);
   }
 
   // remove existing bookmarks
@@ -138,15 +152,13 @@ chrome.storage.onChanged.addListener(async ({ config }) => {
   }
 });
 
-chrome.runtime.onInstalled.addListener(async ({ reason }) => {
-  await chrome.alarms.clear("poll");
-  await chrome.alarms.create("poll", { periodInMinutes: 20 }); // does this run in 20 or now AND in 20?
-  chrome.alarms.onAlarm.addListener(async () => {
-    const config = await loadConfig();
-    await updateFeeds(config)
-  });
+chrome.alarms.onAlarm.addListener(async ({ name }) => {
+  if (name === "poll") await init();
 });
 
 (async () => {
+  if (!(await chrome.alarms.get("poll"))) {
+    await chrome.alarms.create("poll", { periodInMinutes: 20 });
+  }
   await init();
 })();
