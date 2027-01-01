@@ -1,0 +1,200 @@
+const { test, expect } = require("./fixtures");
+
+const ITEMS = [
+  { title: "Fish & Chips", link: "https://example.com/posts/1" },
+  { title: "Second post", link: "https://example.com/posts/2" },
+];
+
+const feedFor = (server, name = "Example") => ({
+  name,
+  rssURL: server.url("/feed.xml"),
+  url: server.origin,
+});
+
+const expectedFolder = (feed, items) => ({
+  title: feed.name,
+  bookmarks: [
+    ...items.map(({ title, link }) => ({ title, url: link })),
+    { title: `Open ${feed.name}`, url: new URL(feed.url).href },
+  ],
+});
+
+test.describe("feed folders", () => {
+  test("creates a folder on the bookmarks bar for a feed added in options", async ({ extension, server }) => {
+    server.feed("/feed.xml", ITEMS);
+    const feed = feedFor(server);
+
+    await extension.addFeedInOptions(feed);
+
+    await expect.poll(() => extension.bookmarkFolders()).toEqual([expectedFolder(feed, ITEMS)]);
+  });
+
+  test("schedules a recurring poll", async ({ extension }) => {
+    const alarm = await extension.run(() => chrome.alarms.get("poll"));
+    expect(alarm.periodInMinutes).toBe(20);
+  });
+
+  test("replaces the folder's bookmarks when the poll alarm fires", async ({ extension, server }) => {
+    server.feed("/feed.xml", ITEMS);
+    const feed = feedFor(server);
+    await extension.addFeedInOptions(feed);
+    await expect.poll(() => extension.bookmarkFolders()).toEqual([expectedFolder(feed, ITEMS)]);
+
+    const updated = [{ title: "Newest post", link: "https://example.com/posts/3" }, ...ITEMS];
+    server.feed("/feed.xml", updated);
+    await extension.firePollAlarm();
+
+    await expect.poll(() => extension.bookmarkFolders()).toEqual([expectedFolder(feed, updated)]);
+  });
+
+  test("refreshes feeds when the browser starts", async ({ extension, server }) => {
+    server.feed("/feed.xml", ITEMS);
+    const feed = feedFor(server);
+    await extension.addFeedInOptions(feed);
+    await expect.poll(() => extension.bookmarkFolders()).toEqual([expectedFolder(feed, ITEMS)]);
+
+    const updated = [{ title: "Posted while closed", link: "https://example.com/posts/4" }];
+    server.feed("/feed.xml", updated);
+    await extension.restart();
+
+    await expect.poll(() => extension.bookmarkFolders()).toEqual([expectedFolder(feed, updated)]);
+  });
+
+  test("keeps the existing bookmarks when the feed fails to load", async ({ extension, server }) => {
+    server.feed("/feed.xml", ITEMS);
+    const feed = feedFor(server);
+    await extension.addFeedInOptions(feed);
+    await expect.poll(() => extension.bookmarkFolders()).toEqual([expectedFolder(feed, ITEMS)]);
+
+    server.fail("/feed.xml");
+    const hits = server.hitCount("/feed.xml");
+    await extension.firePollAlarm();
+    await expect.poll(() => server.hitCount("/feed.xml")).toBeGreaterThan(hits);
+
+    expect(await extension.bookmarkFolders()).toEqual([expectedFolder(feed, ITEMS)]);
+  });
+
+  test("keeps updating a folder the user moved elsewhere", async ({ extension, server }) => {
+    server.feed("/feed.xml", ITEMS);
+    const feed = feedFor(server);
+    await extension.addFeedInOptions(feed);
+    await expect.poll(() => extension.bookmarkFolders()).toEqual([expectedFolder(feed, ITEMS)]);
+
+    await extension.run(async (name) => {
+      const [root] = await chrome.bookmarks.getTree();
+      const other = root.children.find((node) => node.folderType === "other");
+      const [folder] = await chrome.bookmarks.search({ title: name });
+      await chrome.bookmarks.move(folder.id, { parentId: other.id });
+    }, feed.name);
+
+    const updated = [{ title: "After the move", link: "https://example.com/posts/5" }];
+    server.feed("/feed.xml", updated);
+    await extension.firePollAlarm();
+
+    await expect.poll(() => extension.bookmarkFolders("other")).toEqual([expectedFolder(feed, updated)]);
+    expect(await extension.bookmarkFolders()).toEqual([]);
+  });
+
+  test("removes the folder when the feed is deleted in options", async ({ extension, server }) => {
+    server.feed("/feed.xml", ITEMS);
+    server.feed("/other.xml", ITEMS);
+    const kept = { name: "Kept", rssURL: server.url("/other.xml"), url: server.origin };
+    const removed = feedFor(server, "Removed");
+    await extension.addFeedInOptions(kept);
+    await extension.addFeedInOptions(removed);
+    await expect.poll(async () => (await extension.bookmarkFolders()).map((f) => f.title)).toEqual(["Kept", "Removed"]);
+
+    const page = await extension.context.newPage();
+    await page.goto(extension.extensionURL("html/options.html"));
+    const rows = page.locator(".feed:not(.feed-template)");
+    await expect(rows).toHaveCount(2);
+    const names = await rows.locator("input[name$='.name']").evaluateAll((inputs) => inputs.map((i) => i.value));
+    await rows.nth(names.indexOf("Removed")).locator(".delete").click();
+    await page.click("#save");
+
+    await expect.poll(async () => (await extension.bookmarkFolders()).map((f) => f.title)).toEqual(["Kept"]);
+  });
+});
+
+test.describe("storage", () => {
+  test("keeps the feed list out of synced storage", async ({ extension, server }) => {
+    server.feed("/feed.xml", ITEMS);
+    await extension.addFeedInOptions(feedFor(server));
+    await expect.poll(async () => (await extension.bookmarkFolders()).length).toBe(1);
+
+    expect(await extension.run(() => chrome.storage.sync.get())).toEqual({});
+  });
+
+  test("moves a feed list saved by an older version out of sync without duplicating its folder", async ({ extension, server }) => {
+    server.feed("/feed.xml", ITEMS);
+    const feed = feedFor(server);
+    await extension.addFeedInOptions(feed);
+    await expect.poll(() => extension.bookmarkFolders()).toEqual([expectedFolder(feed, ITEMS)]);
+
+    await extension.run(async () => {
+      const { config } = await chrome.storage.local.get("config");
+      await chrome.storage.local.clear();
+      await chrome.storage.sync.set({ config });
+    });
+    const updated = [{ title: "After upgrade", link: "https://example.com/posts/6" }];
+    server.feed("/feed.xml", updated);
+    await extension.restart();
+
+    await expect.poll(() => extension.bookmarkFolders()).toEqual([expectedFolder(feed, updated)]);
+    const { config } = await extension.run(() => chrome.storage.local.get("config"));
+    expect(config.feeds).toEqual([expect.objectContaining({ name: feed.name, rssURL: feed.rssURL })]);
+  });
+});
+
+test.describe("toolbar popup", () => {
+  test("lists a feed linked from the page and subscribes to it", async ({ extension, server }) => {
+    server.feed("/feed.xml", ITEMS);
+    server.page(
+      "/",
+      `<html><head><title>Example Blog</title>
+      <link rel="alternate" type="application/rss+xml" title="Example RSS" href="/feed.xml">
+      </head><body></body></html>`
+    );
+
+    const popup = await extension.openPopupFor(server.url("/"));
+    const item = popup.locator("#feeds li");
+    await expect(item).toHaveCount(1);
+    await expect(item).toContainText("Example RSS");
+    await expect(item).toContainText(server.url("/feed.xml"));
+
+    await item.getByRole("button", { name: "Add" }).click();
+    await expect(item.getByRole("button")).toHaveText("Added");
+
+    const feed = { name: "Example RSS", rssURL: server.url("/feed.xml"), url: server.origin };
+    await expect.poll(() => extension.bookmarkFolders()).toEqual([expectedFolder(feed, ITEMS)]);
+  });
+
+  test("finds a feed at a common path when the page does not link one", async ({ extension, server }) => {
+    server.feed("/atom.xml", ITEMS);
+    server.page("/", "<html><head><title>Quiet Site</title></head><body></body></html>");
+
+    const popup = await extension.openPopupFor(server.url("/"));
+
+    await expect(popup.locator("#feeds li")).toHaveCount(1);
+    await expect(popup.locator("#feeds li")).toContainText(server.url("/atom.xml"));
+  });
+
+  test("shows an already subscribed feed as added", async ({ extension, server }) => {
+    server.feed("/feed.xml", ITEMS);
+    server.page("/", `<html><head><link rel="alternate" type="application/rss+xml" href="/feed.xml"></head></html>`);
+    await extension.addFeedInOptions(feedFor(server));
+
+    const popup = await extension.openPopupFor(server.url("/"));
+
+    await expect(popup.locator("#feeds li button")).toHaveText("Added");
+    await expect(popup.locator("#feeds li button")).toBeDisabled();
+  });
+
+  test("says so when the page has no feed", async ({ extension, server }) => {
+    server.page("/", "<html><head><title>Nothing</title></head><body></body></html>");
+
+    const popup = await extension.openPopupFor(server.url("/"));
+
+    await expect(popup.locator("#status")).toContainText("No feeds found");
+  });
+});

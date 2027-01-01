@@ -6,6 +6,7 @@
   "license": "MIT",
   "private": false,
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "buffer": "^6.0.3",
     "chrome-types": "^0.1.283",
     "http-browserify": "^1.7.0",
@@ -24,5 +25,9 @@
   "dependencies": {
     "he": "^1.2.0",
     "lodash.unescape": "^4.0.1"
+  },
+  "scripts": {
+    "build": "webpack",
+    "test": "webpack && playwright test"
   }
 }

@@ -17,6 +17,10 @@ This extension was previously called [Foxish](https://chrome.google.com/webstore
 
 `yarn webpack`
 
+## Testing
+
+`yarn test` builds the extension and runs end-to-end tests that load it into Chromium and serve feeds from a local server. Run `npx playwright install chromium` once first.
+
 ## Packaging
 
 ```
