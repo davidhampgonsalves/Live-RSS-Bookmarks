@@ -20,8 +20,12 @@ const DEFAULT_CONFIG = { feeds: [] };
  * @returns {Promise<FeedConfig>}
  */
 export const loadConfig = async () => {
-  const { config } = await chrome.storage.sync.get("config");
-  return { ...DEFAULT_CONFIG, ...config };
+  const { config } = await chrome.storage.local.get("config");
+  if (config) return { ...DEFAULT_CONFIG, ...config };
+
+  const { config: syncedConfig } = await chrome.storage.sync.get("config");
+  if (syncedConfig) await saveConfig(syncedConfig);
+  return { ...DEFAULT_CONFIG, ...syncedConfig };
 }
 
 /**
@@ -31,5 +35,5 @@ export const loadConfig = async () => {
  */
 export const saveConfig = async (config) => {
   console.log("saving Config", config)
-  await chrome.storage.sync.set({ config: config });
+  await chrome.storage.local.set({ config: config });
 };
