@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <script src="/build/popup.js" type="module"></script>
+    <link rel="stylesheet" href="/styles/pico.min.css" type="text/css" />
+    <style>
+      [data-theme="light"],
+      :root:not([data-theme="dark"]) {
+        --primary: #43a047;
+        --primary-hover: #388e3c;
+        --primary-focus: rgba(67, 160, 71, 0.125);
+        --primary-inverse: #fff;
+      }
+
+      body {
+        min-width: 22em;
+        max-width: 32em;
+        padding: 1em;
+      }
+
+      h1 {
+        font-size: 1.1em;
+        margin-bottom: 0.75em;
+      }
+
+      ul {
+        padding: 0;
+        margin: 0;
+      }
+
+      li {
+        list-style: none;
+        display: flex;
+        align-items: center;
+        gap: 0.75em;
+        margin-bottom: 0.5em;
+      }
+
+      li div {
+        flex: 1;
+        overflow: hidden;
+      }
+
+      li small {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--muted-color);
+      }
+
+      button {
+        width: initial;
+        margin: 0;
+        padding: 0.25em 0.75em;
+      }
+
+      footer {
+        margin-top: 1em;
+        font-size: 0.85em;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Feeds on this page</h1>
+    <p id="status">Looking for feeds&hellip;</p>
+    <ul id="feeds"></ul>
+    <footer><a href="#" id="options">Manage feeds</a></footer>
+  </body>
+</html>

@@ -2,3 +2,5 @@
 node_modules
 build
 live-rss.zip
+test-results
+playwright-report

@@ -3,6 +3,7 @@ import RSSParser from "rss-parser";
 import he from "he";
 
 const DEFAULT_BOOKMARK_BAR_ID = "1";
+const POLL_MINUTES = 20;
 
 /**
  * Storage change
@@ -59,7 +60,7 @@ async function deleteRemovedFeedFolders(config) {
     if (newValue.feeds.find((newFeed) => newFeed.uuid === feed.uuid)) continue;
 
     const folderKey = feed.uuid + FOLDER_KEY_SUFFIX;
-    const folderId = (await chrome.storage.sync.get())[folderKey];
+    const folderId = (await chrome.storage.local.get())[folderKey];
     console.log("removing folder", folderId);
     try {
       await chrome.bookmarks.removeTree(folderId);
@@ -72,13 +73,27 @@ async function deleteRemovedFeedFolders(config) {
 const FOLDER_KEY_SUFFIX = "_folder_id";
 
 /**
+ * Compares URLs after normalizing them the way Chrome stores bookmark URLs
+ * @param {string} [a]
+ * @param {string} [b]
+ * @returns {boolean}
+ */
+function sameURL(a, b) {
+  try {
+    return new URL(a).href === new URL(b).href;
+  } catch {
+    return a === b;
+  }
+}
+
+/**
  * Finds or creates bookmarks folder by feed item
  * @param {import("./config.js").FeedItem} feed
  * @returns {Promise<string>} Folder ID
  */
 async function findOrCreateFolder(feed) {
   const folderKey = feed.uuid + FOLDER_KEY_SUFFIX;
-  let folderId = (await chrome.storage.sync.get())[folderKey];
+  let folderId = (await chrome.storage.local.get())[folderKey];
   console.log("findOrCreate folderID", folderId);
   if (folderId !== undefined)
     try {
@@ -96,9 +111,9 @@ async function findOrCreateFolder(feed) {
     if(bk.url) continue; // skip non-folders
 
     const children = await chrome.bookmarks.getChildren(bk.id);
-    const feedBookmark = children.find(bk => bk.url == feed.url);
+    const feedBookmark = children.find(bk => sameURL(bk.url, feed.url));
     if(children.length === 0 || feedBookmark) {
-      await chrome.storage.sync.set({ [folderKey]: bk.id });
+      await chrome.storage.local.set({ [folderKey]: bk.id });
       return bk.id;
     }
   }
@@ -110,7 +125,7 @@ async function findOrCreateFolder(feed) {
     parentId: await getBookmarksBarId(),
   });
   console.log(`setting folder for ${feed.uuid} to`, folder.id, "via", { [folderKey]: folder.id });
-  await chrome.storage.sync.set({ [folderKey]: folder.id });
+  await chrome.storage.local.set({ [folderKey]: folder.id });
 
   return folder.id;
 }
@@ -128,7 +143,9 @@ async function updateFeedBookmarks(feed) {
   const parser = new RSSParser();
   let rss;
   try {
-    rss = await parser.parseURL(feed.rssURL);
+    const response = await fetch(feed.rssURL, { cache: "no-cache" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    rss = await parser.parseString(await response.text());
   } catch (e) {
     return console.error(`Failed to fetch "${feed.name}" (${feed.rssURL}):`, e);
   }
@@ -145,20 +162,35 @@ async function updateFeedBookmarks(feed) {
   await chrome.bookmarks.create({ title: `Open ${feed.name}`, url: feed.url, parentId: folderId });
 }
 
-chrome.storage.onChanged.addListener(async ({ config }) => {
-  await deleteRemovedFeedFolders(config);
-  if (config?.newValue) {
-    await init();
-  }
+let updateQueue = Promise.resolve();
+
+/**
+ * Runs updates one at a time so overlapping triggers do not duplicate bookmarks
+ * @param {() => Promise<void>} task
+ * @returns {Promise<void>}
+ */
+function enqueue(task) {
+  updateQueue = updateQueue.then(task).catch((e) => console.error(e));
+  return updateQueue;
+}
+
+chrome.storage.onChanged.addListener(({ config }, areaName) => {
+  if (areaName !== "local" || !config) return;
+  return enqueue(async () => {
+    await deleteRemovedFeedFolders(config);
+    if (config.newValue) await init();
+  });
 });
 
-chrome.alarms.onAlarm.addListener(async ({ name }) => {
-  if (name === "poll") await init();
+chrome.alarms.onAlarm.addListener(({ name }) => {
+  if (name === "poll") return enqueue(init);
 });
+
+chrome.runtime.onStartup.addListener(() => enqueue(init));
 
 (async () => {
   if (!(await chrome.alarms.get("poll"))) {
-    await chrome.alarms.create("poll", { periodInMinutes: 20 });
+    await chrome.alarms.create("poll", { periodInMinutes: POLL_MINUTES });
   }
-  await init();
+  await enqueue(init);
 })();
