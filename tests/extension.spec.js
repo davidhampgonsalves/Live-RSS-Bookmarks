@@ -117,32 +117,41 @@ test.describe("feed folders", () => {
 });
 
 test.describe("storage", () => {
-  test("keeps the feed list out of synced storage", async ({ extension, server }) => {
+  test("shares the feed list through sync and keeps folder IDs on this machine", async ({ extension, server }) => {
     server.feed("/feed.xml", ITEMS);
-    await extension.addFeedInOptions(feedFor(server));
+    const feed = feedFor(server);
+    await extension.addFeedInOptions(feed);
     await expect.poll(async () => (await extension.bookmarkFolders()).length).toBe(1);
 
-    expect(await extension.run(() => chrome.storage.sync.get())).toEqual({});
+    const synced = await extension.run(() => chrome.storage.sync.get());
+    expect(Object.keys(synced)).toEqual(["config"]);
+    expect(synced.config.feeds).toEqual([expect.objectContaining({ name: feed.name, rssURL: feed.rssURL })]);
+    const local = await extension.run(() => chrome.storage.local.get());
+    expect(Object.keys(local)).toEqual([`${synced.config.feeds[0].uuid}_folder_id`]);
   });
 
-  test("moves a feed list saved by an older version out of sync without duplicating its folder", async ({ extension, server }) => {
+  test("ignores a folder ID synced by an older version from another machine", async ({ extension, server }) => {
     server.feed("/feed.xml", ITEMS);
     const feed = feedFor(server);
     await extension.addFeedInOptions(feed);
     await expect.poll(() => extension.bookmarkFolders()).toEqual([expectedFolder(feed, ITEMS)]);
 
-    await extension.run(async () => {
-      const { config } = await chrome.storage.local.get("config");
+    const unrelated = { title: "Recipes", bookmarks: [{ title: "Soup", url: "https://example.com/soup" }] };
+    await extension.run(async ({ title, bookmarks }) => {
+      const [root] = await chrome.bookmarks.getTree();
+      const bar = root.children.find((node) => node.folderType === "bookmarks-bar");
+      const folder = await chrome.bookmarks.create({ parentId: bar.id, title });
+      for (const bookmark of bookmarks) await chrome.bookmarks.create({ parentId: folder.id, ...bookmark });
+      const { config } = await chrome.storage.sync.get("config");
       await chrome.storage.local.clear();
-      await chrome.storage.sync.set({ config });
-    });
+      await chrome.storage.sync.set({ [`${config.feeds[0].uuid}_folder_id`]: folder.id });
+    }, unrelated);
+
     const updated = [{ title: "After upgrade", link: "https://example.com/posts/6" }];
     server.feed("/feed.xml", updated);
     await extension.restart();
 
-    await expect.poll(() => extension.bookmarkFolders()).toEqual([expectedFolder(feed, updated)]);
-    const { config } = await extension.run(() => chrome.storage.local.get("config"));
-    expect(config.feeds).toEqual([expect.objectContaining({ name: feed.name, rssURL: feed.rssURL })]);
+    await expect.poll(() => extension.bookmarkFolders()).toEqual([expectedFolder(feed, updated), unrelated]);
   });
 });
 
@@ -196,5 +205,70 @@ test.describe("toolbar popup", () => {
     const popup = await extension.openPopupFor(server.url("/"));
 
     await expect(popup.locator("#status")).toContainText("No feeds found");
+  });
+});
+
+test.describe("bookmark sync", () => {
+  async function subscribe(extension, server) {
+    server.feed("/feed.xml", ITEMS);
+    const feed = feedFor(server);
+    await extension.addFeedInOptions(feed);
+    await expect.poll(() => extension.bookmarkFolders()).toEqual([expectedFolder(feed, ITEMS)]);
+    const [folder] = await extension.feedFolderNodes(feed.name);
+    return { feed, folder };
+  }
+
+  test("leaves unchanged bookmarks alone when refreshing", async ({ extension, server }) => {
+    const { feed, folder } = await subscribe(extension, server);
+
+    const updated = [{ title: "Newest post", link: "https://example.com/posts/3" }, ...ITEMS];
+    server.feed("/feed.xml", updated);
+    await extension.firePollAlarm();
+    await expect.poll(() => extension.bookmarkFolders()).toEqual([expectedFolder(feed, updated)]);
+
+    const [after] = await extension.feedFolderNodes(feed.name);
+    expect(after.id).toBe(folder.id);
+    const idsByURL = (children) => Object.fromEntries(children.map((child) => [child.url, child.id]));
+    expect(idsByURL(after.children)).toMatchObject(idsByURL(folder.children));
+  });
+
+  test("removes a duplicate post that arrives from another install, keeping the original", async ({ extension, server }) => {
+    const { feed, folder } = await subscribe(extension, server);
+    const original = folder.children[0];
+
+    await extension.run(
+      ({ parentId, title, url }) => chrome.bookmarks.create({ parentId, title, url }),
+      { parentId: folder.id, title: original.title, url: original.url }
+    );
+
+    await expect.poll(() => extension.bookmarkFolders()).toEqual([expectedFolder(feed, ITEMS)]);
+    const [after] = await extension.feedFolderNodes(feed.name);
+    expect(after.children[0].id).toBe(original.id);
+  });
+
+  test("removes a duplicate folder that arrives from another install, keeping the original", async ({ extension, server }) => {
+    const { feed, folder } = await subscribe(extension, server);
+
+    await extension.run(
+      async ({ name, bookmarks }) => {
+        const [root] = await chrome.bookmarks.getTree();
+        const bar = root.children.find((node) => node.folderType === "bookmarks-bar");
+        const copy = await chrome.bookmarks.create({ parentId: bar.id, title: name });
+        for (const bookmark of bookmarks) await chrome.bookmarks.create({ parentId: copy.id, ...bookmark });
+      },
+      { name: feed.name, bookmarks: expectedFolder(feed, ITEMS).bookmarks }
+    );
+
+    await expect.poll(async () => (await extension.feedFolderNodes(feed.name)).map((f) => f.id)).toEqual([folder.id]);
+    expect(await extension.bookmarkFolders()).toEqual([expectedFolder(feed, ITEMS)]);
+  });
+
+  test("adds a post the feed lists twice only once", async ({ extension, server }) => {
+    server.feed("/feed.xml", [...ITEMS, ITEMS[0]]);
+    const feed = feedFor(server);
+
+    await extension.addFeedInOptions(feed);
+
+    await expect.poll(() => extension.bookmarkFolders()).toEqual([expectedFolder(feed, ITEMS)]);
   });
 });

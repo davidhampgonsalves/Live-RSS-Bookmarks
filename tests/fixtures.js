@@ -104,6 +104,18 @@ class Extension {
     }, location);
   }
 
+  async feedFolderNodes(name) {
+    return this.run(async (title) => {
+      const folders = (await chrome.bookmarks.search({ title })).filter((node) => !node.url);
+      return Promise.all(
+        folders.map(async (folder) => ({
+          id: folder.id,
+          children: (await chrome.bookmarks.getChildren(folder.id)).map(({ id, title, url }) => ({ id, title, url })),
+        }))
+      );
+    }, name);
+  }
+
   async firePollAlarm() {
     await this.run(() => chrome.alarms.create("poll", { when: Date.now() }));
   }
