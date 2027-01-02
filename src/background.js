@@ -306,7 +306,8 @@ async function isFeedBookmark(node) {
     .filter(([key]) => key.endsWith(FOLDER_KEY_SUFFIX))
     .map(([, id]) => id);
   if (folderIds.includes(node.parentId)) return true;
-  return !node.url && (stored.config?.feeds ?? []).some((feed) => feed.name === node.title);
+  const { feeds } = await loadConfig();
+  return !node.url && feeds.some((feed) => feed.name === node.title);
 }
 
 let updateQueue = Promise.resolve();
@@ -322,7 +323,7 @@ function enqueue(task) {
 }
 
 chrome.storage.onChanged.addListener(({ config }, areaName) => {
-  if (areaName !== "local" || !config) return;
+  if (areaName !== "sync" || !config) return;
   return enqueue(async () => {
     await deleteRemovedFeedFolders(config);
     if (config.newValue) await init();
